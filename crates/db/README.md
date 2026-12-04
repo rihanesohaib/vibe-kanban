@@ -24,6 +24,9 @@ lists the SHA-256 checksum of each released migration. The check fails if:
 - a migration listed in the manifest was edited, renamed or deleted;
 - a migration exists on disk but is not listed in the manifest.
 
+`scripts/check-migrations_test.sh` runs those failures against a temporary
+copy of the checker, so a regression in the script itself fails the same job.
+
 ### Adding a new migration
 
 1. Create the file with a fresh UTC timestamp version, e.g.

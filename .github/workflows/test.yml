@@ -77,6 +77,7 @@ jobs:
               - 'shared/**'
               - 'scripts/prepare-db.js'
               - 'scripts/check-migrations.sh'
+              - 'scripts/check-migrations_test.sh'
               - 'pnpm-lock.yaml'
               - 'package.json'
               - 'rustfmt.toml'
@@ -166,7 +167,9 @@ jobs:
           setup-sqlx-cli: 'true'
 
       - name: Check migrations
-        run: ./scripts/check-migrations.sh
+        run: |
+          ./scripts/check-migrations.sh
+          ./scripts/check-migrations_test.sh
 
       - name: Check generated types
         run: npm run generate-types:check

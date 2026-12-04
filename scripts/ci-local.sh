@@ -83,6 +83,7 @@ job_backend_schema() {
   local failed=0
   log_job "backend-schema-checks" "migrations + generated types + sqlx"
   run_step "Check migrations"         ./scripts/check-migrations.sh || failed=1
+  run_step "Migration checker tests"  ./scripts/check-migrations_test.sh || failed=1
   run_step "Check generated TS types" npm run generate-types:check || failed=1
   run_step "SQLx offline check"       npm run prepare-db:check      || failed=1
   return $failed
@@ -182,6 +183,7 @@ file_touches_backend() {
   [[ "$f" == shared/* ]] ||
   [[ "$f" == scripts/prepare-db.js ]] ||
   [[ "$f" == scripts/check-migrations.sh ]] ||
+  [[ "$f" == scripts/check-migrations_test.sh ]] ||
   [[ "$f" == pnpm-lock.yaml ]] ||
   [[ "$f" == package.json ]] ||
   [[ "$f" == rustfmt.toml ]] ||
