@@ -1033,3 +1033,70 @@ fn map_reqwest_error(e: reqwest::Error) -> RemoteClientError {
         RemoteClientError::Transport(e.without_url().to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{RemoteClientError, map_reqwest_error};
+
+    const SECRET: &str = "invite-token-do-not-log";
+
+    fn assert_transport_omits_url(err: reqwest::Error, secret: &str) {
+        let raw = err.to_string();
+        assert!(
+            raw.contains(secret),
+            "reqwest stopped embedding the URL, so this no longer proves the redaction: {raw}"
+        );
+        match map_reqwest_error(err) {
+            RemoteClientError::Transport(message) => {
+                assert!(!message.contains(secret), "{message}");
+                assert!(!message.contains("http://"), "{message}");
+            }
+            other => panic!("expected a transport error, got {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn transport_error_omits_request_url() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let url = format!("http://{addr}/blob?sig={SECRET}");
+        let err = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .expect_err("closed port should fail");
+        assert_transport_omits_url(err, SECRET);
+    }
+
+    #[tokio::test]
+    async fn timeout_is_not_a_transport_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/blob?sig={SECRET}");
+        let err = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .expect_err("open port with no response should fail");
+        drop(listener);
+
+        assert!(err.is_timeout(), "{err}");
+        match map_reqwest_error(err) {
+            RemoteClientError::Timeout => {}
+            RemoteClientError::Transport(message) => {
+                panic!("timeout was turned into a message: {message}")
+            }
+            other => panic!("expected a timeout, got {other}"),
+        }
+    }
+}
