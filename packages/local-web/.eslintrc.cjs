@@ -452,7 +452,12 @@ module.exports = {
     },
     {
       // Disable type-aware linting for config files
-      files: ['*.config.{ts,js,cjs,mjs}', '.eslintrc.cjs'],
+      files: [
+        '*.config.{ts,js,cjs,mjs}',
+        '.eslintrc.cjs',
+        'devApiToken.ts',
+        'devApiToken.test.ts',
+      ],
       parserOptions: {
         project: null,
       },

@@ -64,7 +64,7 @@ job_frontend() {
   NODE_OPTIONS=--max-old-space-size=8192 \
   npx concurrently \
     --kill-others-on-fail \
-    --names "local:lint,local:fmt,local:build,ui:check,ui:lint,ui:fmt,core:check,core:fmt,i18n,i18n:unused,legacy" \
+    --names "local:lint,local:fmt,local:build,ui:check,ui:lint,ui:fmt,core:check,core:fmt,i18n,i18n:unused,legacy,token" \
     --timings \
     "cd packages/local-web && npm run lint" \
     "cd packages/local-web && npm run format:check" \
@@ -76,7 +76,8 @@ job_frontend() {
     "cd packages/web-core && npm run format:check" \
     "GITHUB_BASE_REF=main ./scripts/check-i18n.sh" \
     "node scripts/check-unused-i18n-keys.mjs" \
-    "./scripts/check-legacy-frontend-paths.sh"
+    "./scripts/check-legacy-frontend-paths.sh" \
+    "node --test --test-concurrency=1 packages/web-core/src/shared/lib/localApiTransport.test.ts packages/local-web/devApiToken.test.ts"
 }
 
 job_backend_schema() {
