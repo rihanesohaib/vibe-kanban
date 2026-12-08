@@ -6,6 +6,7 @@ import path from "path";
 import fs from "fs";
 import type { ClientRequest } from "http";
 import pkg from "./package.json";
+import { readDevApiToken as resolveDevApiToken } from "./devApiToken";
 
 function createFilteredLogger() {
   const logger = createLogger();
@@ -82,16 +83,12 @@ export default schemas;
 // Attach the token the debug backend writes to dev_assets/api-token instead,
 // re-reading it per request because it changes on every backend restart.
 function readDevApiToken(): string | undefined {
-  const fromEnv = process.env.VK_API_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
-  try {
-    const token = fs
-      .readFileSync(path.resolve(__dirname, '../../dev_assets/api-token'), 'utf8')
-      .trim();
-    return token || undefined;
-  } catch {
-    return undefined;
-  }
+  return resolveDevApiToken(process.env.VK_API_TOKEN, () =>
+    fs.readFileSync(
+      path.resolve(__dirname, '../../dev_assets/api-token'),
+      'utf8'
+    )
+  );
 }
 
 export default defineConfig({
