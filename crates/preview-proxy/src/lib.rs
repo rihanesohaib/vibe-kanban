@@ -854,6 +854,47 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_redirect_keeps_every_loopback_form_on_the_proxy() {
+        for raw in [
+            "http://127.0.0.1:4000/generate?from=auth#done",
+            "http://0.0.0.0:4000/generate?from=auth#done",
+            "https://localhost:4000/generate?from=auth#done",
+        ] {
+            let rewritten = rewrite_redirect_like_header_value(raw, 4000, 3009)
+                .unwrap_or_else(|| panic!("{raw} should rewrite"));
+            let parsed = reqwest::Url::parse(&rewritten)
+                .unwrap_or_else(|_| panic!("rewritten url should parse: {rewritten}"));
+            assert_eq!(parsed.scheme(), "http", "{raw} -> {rewritten}");
+            assert_eq!(parsed.host_str(), Some("4000.localhost"), "{rewritten}");
+            assert_eq!(parsed.port(), Some(3009), "{rewritten}");
+            assert_eq!(parsed.path(), "/generate", "{rewritten}");
+            assert_eq!(parsed.query(), Some("from=auth"), "{rewritten}");
+            assert_eq!(parsed.fragment(), Some("done"), "{rewritten}");
+            assert!(parsed.username().is_empty(), "{rewritten}");
+        }
+    }
+
+    #[test]
+    fn rewrite_redirect_does_not_follow_lookalike_hosts_or_other_ports() {
+        for raw in [
+            "http://localhost.evil.test:4000/generate",
+            "http://evil.localhost:4000/generate",
+            "http://127.0.0.1.evil.test:4000/generate",
+            "http://notlocalhost:4000/generate",
+            "http://127.0.0.1:9/generate",
+            "http://[::1]:9/generate",
+            "https://example.com:4000/generate",
+            "http://127.0.0.1:4000.evil.test/generate",
+        ] {
+            assert_eq!(
+                rewrite_redirect_like_header_value(raw, 4000, 3009),
+                None,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn rewrite_redirect_like_header_value_rewrites_scheme_relative_loopback_url() {
         let rewritten = rewrite_redirect_like_header_value("//localhost:4000/generate", 4000, 3009);
 
