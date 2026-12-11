@@ -129,4 +129,56 @@ mod tests {
         drop(writer);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+
+    fn json_line(msg: &LogMsg) -> String {
+        serde_json::to_string(msg).unwrap()
+    }
+
+    fn parsed_json(jsonl: &str) -> Vec<String> {
+        parse_log_jsonl_lossy(Uuid::nil(), jsonl)
+            .iter()
+            .map(json_line)
+            .collect()
+    }
+
+    #[test]
+    fn blank_log_input_yields_no_messages() {
+        assert!(parsed_json("").is_empty());
+        assert!(parsed_json("\n\r\n \t \n").is_empty());
+    }
+
+    #[test]
+    fn blank_lines_and_a_bad_line_do_not_drop_neighboring_messages() {
+        let kept = LogMsg::Stdout("kept".to_string());
+        let also = LogMsg::Stderr("also".to_string());
+        let jsonl = format!(
+            "\n \t \n  {}  \n{{not json\n{}\r\n",
+            json_line(&kept),
+            json_line(&also),
+        );
+
+        assert_eq!(
+            parsed_json(&jsonl),
+            vec![json_line(&kept), json_line(&also)]
+        );
+    }
+
+    #[test]
+    fn more_than_three_bad_lines_still_return_later_messages() {
+        let ready = LogMsg::Ready;
+        let stdout = LogMsg::Stdout("line \"two\"".to_string());
+        let stderr = LogMsg::Stderr("nope".to_string());
+        // Two complete values on one line must be rejected, not silently split.
+        let concatenated = format!("{}{}", json_line(&stdout), json_line(&stderr));
+        let jsonl = format!(
+            "{{\n{{\"Stdout\":\n{concatenated}\nnull\n{}\n{}\n{{\"Stderr\":\"tru",
+            json_line(&ready),
+            json_line(&stdout),
+        );
+
+        assert_eq!(
+            parsed_json(&jsonl),
+            vec![json_line(&ready), json_line(&stdout)]
+        );
+    }
 }
