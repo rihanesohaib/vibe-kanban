@@ -338,3 +338,120 @@ fn get_fresh_path_blocking() -> Option<String> {
         .reduce(|a, b| merge_paths(&a, &b))
         .map(|merged| merged.to_string_lossy().into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{env::join_paths, ffi::OsStr, path::PathBuf};
+
+    use super::merge_paths;
+
+    fn path_sep() -> &'static str {
+        if cfg!(windows) { ";" } else { ":" }
+    }
+
+    fn path_string(parts: &[&str]) -> String {
+        parts.join(path_sep())
+    }
+
+    /// Compare against `join_paths` so the asserted value uses the platform
+    /// PATH separator and the exact spelling of each kept entry.
+    #[track_caller]
+    fn assert_merged(primary: &str, secondary: &str, expected: &[&str]) {
+        let merged = merge_paths(OsStr::new(primary), OsStr::new(secondary));
+        let want = join_paths(expected.iter().copied().map(PathBuf::from)).unwrap();
+        assert_eq!(merged, want, "primary={primary:?} secondary={secondary:?}");
+    }
+
+    #[test]
+    fn primary_order_wins_and_unseen_secondary_entries_append() {
+        assert_merged(
+            &path_string(&["/usr/local/bin", "/usr/bin", "/usr/local/bin"]),
+            &path_string(&["/usr/bin", "/bin", "/bin"]),
+            &["/usr/local/bin", "/usr/bin", "/bin"],
+        );
+        // A prefix or a longer neighbor is a different directory.
+        assert_merged(
+            "/usr",
+            &path_string(&["/usr/bin", "/usr/bin-extra"]),
+            &["/usr", "/usr/bin", "/usr/bin-extra"],
+        );
+        assert_merged(
+            "",
+            &path_string(&["/bin", "/usr/bin"]),
+            &["/bin", "/usr/bin"],
+        );
+        assert_merged(
+            &path_string(&["/bin", "/usr/bin"]),
+            "",
+            &["/bin", "/usr/bin"],
+        );
+    }
+
+    #[test]
+    fn empty_components_are_dropped_and_an_explicit_dot_is_kept() {
+        // An empty component is not rewritten to `.`. A leading or doubled
+        // separator therefore does not put the current directory on PATH.
+        assert_merged(
+            &path_string(&["", "/usr/bin", ""]),
+            &path_string(&["", "/bin"]),
+            &["/usr/bin", "/bin"],
+        );
+        assert_merged(&path_string(&["", ""]), &path_string(&["", "", ""]), &[]);
+        assert_merged("", "", &[]);
+        assert_merged(
+            &path_string(&[".", "/usr/bin", "."]),
+            ".",
+            &[".", "/usr/bin"],
+        );
+        // Whitespace is an entry. It must not be trimmed away.
+        assert_merged(
+            &path_string(&["/usr/bin", " ", "/bin"]),
+            "",
+            &["/usr/bin", " ", "/bin"],
+        );
+    }
+
+    #[test]
+    fn the_first_spelling_of_the_same_directory_is_kept() {
+        assert_merged(&path_string(&["/usr/bin", "/usr/bin/"]), "", &["/usr/bin"]);
+        assert_merged(
+            &path_string(&["/usr/bin/", "/opt/my dir"]),
+            &path_string(&["/usr/bin", "/bin"]),
+            &["/usr/bin/", "/opt/my dir", "/bin"],
+        );
+        assert_merged(
+            &path_string(&["foo//bar", "/usr/./bin"]),
+            &path_string(&["foo/bar", "/usr/bin"]),
+            &["foo//bar", "/usr/./bin"],
+        );
+        assert_merged("./.", ".", &["./."]);
+        assert_merged(".", "./.", &["."]);
+        // A leading `./` is not the same entry as the bare relative name.
+        assert_merged("bin", "./bin", &["bin", "./bin"]);
+        // `..` is not resolved. Collapsing it would hide a directory reached
+        // through a symlinked parent.
+        assert_merged("/usr/../bin", "/bin", &["/usr/../bin", "/bin"]);
+        assert_merged(
+            "//usr/bin",
+            &path_string(&["/usr/bin", "/bin"]),
+            &["//usr/bin", "/bin"],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_names_stay_case_sensitive_and_semicolons_stay_in_the_name() {
+        assert_merged("/Usr/bin", "/usr/bin", &["/Usr/bin", "/usr/bin"]);
+        assert_merged("/opt/a;b", "/bin", &["/opt/a;b", "/bin"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_prefixes_are_not_split_and_do_not_swallow_children() {
+        assert_merged(
+            r"C:\Windows",
+            r"C:\Windows\System32",
+            &[r"C:\Windows", r"C:\Windows\System32"],
+        );
+    }
+}
