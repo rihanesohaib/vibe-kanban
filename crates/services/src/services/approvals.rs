@@ -289,3 +289,289 @@ impl Approvals {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration as StdDuration;
+
+    use chrono::{Duration, Utc};
+    use utils::approvals::{ApprovalRequest, QuestionAnswer};
+
+    use super::*;
+
+    fn tool_request(tool_name: &str) -> ApprovalRequest {
+        ApprovalRequest::new(tool_name.to_string(), Uuid::new_v4())
+    }
+
+    fn response(process_id: Uuid, status: ApprovalOutcome) -> ApprovalResponse {
+        ApprovalResponse {
+            execution_process_id: process_id,
+            status,
+        }
+    }
+
+    async fn wait_outcome(waiter: ApprovalWaiter) -> ApprovalOutcome {
+        tokio::time::timeout(StdDuration::from_secs(2), waiter)
+            .await
+            .expect("approval waiter finished")
+    }
+
+    #[tokio::test]
+    async fn approve_completes_a_tool_request() {
+        let approvals = Approvals::new();
+        let request = tool_request("Bash");
+        let process_id = request.execution_process_id;
+        let (created, waiter) = approvals
+            .create_with_waiter(request, false)
+            .await
+            .expect("create approval");
+
+        let (outcome, context) = approvals
+            .respond(&created.id, response(process_id, ApprovalOutcome::Approved))
+            .await
+            .expect("approve");
+
+        match outcome {
+            ApprovalOutcome::Approved => {}
+            other => panic!("expected approved, got {other:?}"),
+        }
+        assert_eq!(context.tool_name, "Bash");
+        assert_eq!(context.execution_process_id, process_id);
+        match wait_outcome(waiter).await {
+            ApprovalOutcome::Approved => {}
+            other => panic!("waiter should see approved, got {other:?}"),
+        }
+        assert!(approvals.pending_infos().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deny_keeps_the_reason_and_wakes_the_waiter() {
+        let approvals = Approvals::new();
+        let request = tool_request("Write");
+        let process_id = request.execution_process_id;
+        let (created, waiter) = approvals
+            .create_with_waiter(request, false)
+            .await
+            .expect("create approval");
+
+        let (outcome, _) = approvals
+            .respond(
+                &created.id,
+                response(
+                    process_id,
+                    ApprovalOutcome::Denied {
+                        reason: Some("too broad".to_string()),
+                    },
+                ),
+            )
+            .await
+            .expect("deny");
+
+        match outcome {
+            ApprovalOutcome::Denied { reason } => {
+                assert_eq!(reason.as_deref(), Some("too broad"));
+            }
+            other => panic!("expected denied, got {other:?}"),
+        }
+        match wait_outcome(waiter).await {
+            ApprovalOutcome::Denied { reason } => {
+                assert_eq!(reason.as_deref(), Some("too broad"));
+            }
+            other => panic!("waiter should see denied, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_id_is_not_found_and_second_response_is_already_completed() {
+        let approvals = Approvals::new();
+        let request = tool_request("Bash");
+        let process_id = request.execution_process_id;
+        let (created, _waiter) = approvals
+            .create_with_waiter(request, false)
+            .await
+            .expect("create approval");
+
+        let missing = approvals
+            .respond(
+                "missing-id",
+                response(process_id, ApprovalOutcome::Approved),
+            )
+            .await
+            .expect_err("unknown id");
+        assert!(matches!(missing, ApprovalError::NotFound));
+
+        approvals
+            .respond(&created.id, response(process_id, ApprovalOutcome::Approved))
+            .await
+            .expect("first response");
+
+        let again = approvals
+            .respond(
+                &created.id,
+                response(
+                    process_id,
+                    ApprovalOutcome::Denied {
+                        reason: Some("late".to_string()),
+                    },
+                ),
+            )
+            .await
+            .expect_err("second response");
+        assert!(matches!(again, ApprovalError::AlreadyCompleted));
+    }
+
+    #[tokio::test]
+    async fn answering_a_tool_request_is_rejected_and_leaves_it_pending() {
+        let approvals = Approvals::new();
+        let request = tool_request("Bash");
+        let process_id = request.execution_process_id;
+        let (created, waiter) = approvals
+            .create_with_waiter(request, false)
+            .await
+            .expect("create approval");
+
+        let err = approvals
+            .respond(
+                &created.id,
+                response(
+                    process_id,
+                    ApprovalOutcome::Answered {
+                        answers: vec![QuestionAnswer {
+                            question: "Run?".to_string(),
+                            answer: vec!["yes".to_string()],
+                        }],
+                    },
+                ),
+            )
+            .await
+            .expect_err("answer is invalid for a tool request");
+        assert!(matches!(err, ApprovalError::InvalidStatus));
+        assert_eq!(approvals.pending_infos().len(), 1);
+
+        approvals
+            .respond(&created.id, response(process_id, ApprovalOutcome::Approved))
+            .await
+            .expect("approve after rejected answer");
+        match wait_outcome(waiter).await {
+            ApprovalOutcome::Approved => {}
+            other => panic!("waiter should see approved, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn approving_or_denying_a_question_is_rejected_and_leaves_it_pending() {
+        let approvals = Approvals::new();
+        let request = tool_request("AskUser");
+        let process_id = request.execution_process_id;
+        let (created, waiter) = approvals
+            .create_with_waiter(request, true)
+            .await
+            .expect("create question");
+
+        for status in [
+            ApprovalOutcome::Approved,
+            ApprovalOutcome::Denied {
+                reason: Some("no".to_string()),
+            },
+        ] {
+            let err = approvals
+                .respond(&created.id, response(process_id, status))
+                .await
+                .expect_err("permission reply is invalid for a question");
+            assert!(matches!(err, ApprovalError::InvalidStatus));
+            assert_eq!(approvals.pending_infos().len(), 1);
+        }
+
+        let answers = vec![QuestionAnswer {
+            question: "Which branch?".to_string(),
+            answer: vec!["main".to_string()],
+        }];
+        approvals
+            .respond(
+                &created.id,
+                response(
+                    process_id,
+                    ApprovalOutcome::Answered {
+                        answers: answers.clone(),
+                    },
+                ),
+            )
+            .await
+            .expect("answer question");
+        match wait_outcome(waiter).await {
+            ApprovalOutcome::Answered { answers: got } => {
+                assert_eq!(got.len(), 1);
+                assert_eq!(got[0].question, "Which branch?");
+                assert_eq!(got[0].answer, vec!["main".to_string()]);
+            }
+            other => panic!("waiter should see answers, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deadline_in_the_past_times_out_the_waiter() {
+        let approvals = Approvals::new();
+        let process_id = Uuid::new_v4();
+        let now = Utc::now();
+        let request = ApprovalRequest {
+            id: Uuid::new_v4().to_string(),
+            tool_name: "Bash".to_string(),
+            execution_process_id: process_id,
+            created_at: now - Duration::seconds(2),
+            timeout_at: now - Duration::milliseconds(1),
+        };
+        let (created, waiter) = approvals
+            .create_with_waiter(request, false)
+            .await
+            .expect("create approval");
+
+        match wait_outcome(waiter).await {
+            ApprovalOutcome::TimedOut => {}
+            other => panic!("expected timeout, got {other:?}"),
+        }
+
+        let err = approvals
+            .respond(&created.id, response(process_id, ApprovalOutcome::Approved))
+            .await
+            .expect_err("timed out request is finished");
+        assert!(matches!(err, ApprovalError::AlreadyCompleted));
+        assert!(approvals.pending_infos().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pending_lookup_returns_only_requested_execution_processes() {
+        let approvals = Approvals::new();
+        let first = tool_request("Bash");
+        let second = tool_request("Write");
+        let first_process = first.execution_process_id;
+        let second_process = second.execution_process_id;
+        let other_process = Uuid::new_v4();
+
+        let (_first_created, _first_waiter) = approvals
+            .create_with_waiter(first, false)
+            .await
+            .expect("first approval");
+        let (_second_created, _second_waiter) = approvals
+            .create_with_waiter(second, true)
+            .await
+            .expect("second approval");
+
+        let found = approvals.get_pending_execution_process_ids(&[first_process, other_process]);
+        assert!(found.contains(&first_process));
+        assert!(!found.contains(&second_process));
+        assert!(!found.contains(&other_process));
+
+        let infos = approvals.pending_infos();
+        assert_eq!(infos.len(), 2);
+        assert!(infos.iter().any(|info| {
+            info.execution_process_id == first_process
+                && !info.is_question
+                && info.tool_name == "Bash"
+        }));
+        assert!(infos.iter().any(|info| {
+            info.execution_process_id == second_process
+                && info.is_question
+                && info.tool_name == "Write"
+        }));
+    }
+}
