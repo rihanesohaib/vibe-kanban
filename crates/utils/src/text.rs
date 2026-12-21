@@ -44,6 +44,17 @@ pub fn truncate_to_char_boundary(content: &str, max_len: usize) -> &str {
 mod tests {
 
     #[test]
+    fn short_uuid_uses_the_first_four_hex_digits() {
+        use uuid::Uuid;
+
+        use super::short_uuid;
+
+        let id = Uuid::parse_str("a1b2c3d4-e5f6-7890-abcd-ef1234567890").unwrap();
+        assert_eq!(short_uuid(&id), "a1b2");
+        assert_eq!(short_uuid(&Uuid::nil()), "0000");
+    }
+
+    #[test]
     fn test_truncate_to_char_boundary() {
         use super::truncate_to_char_boundary;
 
