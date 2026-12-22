@@ -338,3 +338,87 @@ fn get_fresh_path_blocking() -> Option<String> {
         .reduce(|a, b| merge_paths(&a, &b))
         .map(|merged| merged.to_string_lossy().into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn blank_executable_names_are_rejected() {
+        assert_eq!(resolve_executable_path("").await, None);
+        assert_eq!(resolve_executable_path("   ").await, None);
+        assert_eq!(resolve_executable_path("\t\n").await, None);
+        assert_eq!(resolve_executable_path_blocking(""), None);
+    }
+
+    #[tokio::test]
+    async fn absolute_existing_file_is_returned_without_a_path_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("vk-coverage-tool");
+        fs::write(&file, b"").unwrap();
+
+        let found = resolve_executable_path(file.to_str().unwrap())
+            .await
+            .expect("existing absolute file");
+        assert_eq!(found, file);
+        assert_eq!(
+            resolve_executable_path_blocking(file.to_str().unwrap()).as_deref(),
+            Some(file.as_path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn path_lookup_finds_sh_as_an_absolute_file() {
+        let found = resolve_executable_path("sh")
+            .await
+            .expect("sh should be on PATH");
+        assert!(found.is_absolute());
+        assert!(found.is_file());
+        assert_eq!(found.file_name(), Some(OsStr::new("sh")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocking_lookup_works_outside_and_inside_a_current_thread_runtime() {
+        let outside = resolve_executable_path_blocking("sh").expect("sh should be on PATH");
+        assert!(outside.is_file());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let inside = runtime.block_on(async { resolve_executable_path_blocking("sh") });
+        assert_eq!(inside.as_deref(), Some(outside.as_path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_path_requires_an_existing_absolute_file() {
+        assert_eq!(UnixShell::from_path(Path::new("sh")), None);
+        assert_eq!(UnixShell::from_path(Path::new("bin/sh")), None);
+        assert_eq!(
+            UnixShell::from_path(Path::new("/no/such/vk-coverage-shell")),
+            None
+        );
+
+        let sh = Path::new("/bin/sh");
+        assert!(sh.is_file(), "/bin/sh is required for this test");
+        let parsed = UnixShell::from_path(sh).expect("/bin/sh");
+        assert_eq!(parsed, UnixShell::Sh(sh.to_path_buf()));
+        assert!(!parsed.login());
+        assert_eq!(parsed.path(), sh);
+        let (program, arg) = parsed.get_shell_command();
+        assert_eq!(program, "/bin/sh");
+        assert_eq!(arg, "-c");
+
+        let bash = Path::new("/bin/bash");
+        if bash.is_file() {
+            let parsed = UnixShell::from_path(bash).expect("/bin/bash");
+            assert_eq!(parsed, UnixShell::Bash(bash.to_path_buf()));
+            assert!(parsed.login());
+        }
+    }
+}
