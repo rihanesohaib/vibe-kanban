@@ -184,12 +184,130 @@ impl MsgStore {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     async fn collect(
         stream: futures::stream::BoxStream<'static, Result<String, std::io::Error>>,
     ) -> Vec<String> {
         stream.map(|res| res.expect("stream item")).collect().await
+    }
+
+    fn assert_stdout(msg: &LogMsg, expected: &str) {
+        match msg {
+            LogMsg::Stdout(text) => assert_eq!(text, expected),
+            other => panic!("expected stdout {expected:?}, got {other:?}"),
+        }
+    }
+
+    fn assert_stderr(msg: &LogMsg, expected: &str) {
+        match msg {
+            LogMsg::Stderr(text) => assert_eq!(text, expected),
+            other => panic!("expected stderr {expected:?}, got {other:?}"),
+        }
+    }
+
+    async fn next_msg(
+        stream: &mut futures::stream::BoxStream<'static, Result<LogMsg, std::io::Error>>,
+    ) -> LogMsg {
+        tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("timed out waiting for log message")
+            .expect("stream ended")
+            .expect("stream item")
+    }
+
+    #[test]
+    fn get_history_keeps_push_order() {
+        let store = MsgStore::new();
+        store.push_stdout("one");
+        store.push(LogMsg::Stderr("err".to_string()));
+        store.push_session_id("sess".to_string());
+        store.push_message_id("msg".to_string());
+        store.push_finished();
+
+        let history = store.get_history();
+        assert_eq!(history.len(), 5);
+        assert_stdout(&history[0], "one");
+        assert_stderr(&history[1], "err");
+        match &history[2] {
+            LogMsg::SessionId(id) => assert_eq!(id, "sess"),
+            other => panic!("expected session id, got {other:?}"),
+        }
+        match &history[3] {
+            LogMsg::MessageId(id) => assert_eq!(id, "msg"),
+            other => panic!("expected message id, got {other:?}"),
+        }
+        assert!(matches!(history[4], LogMsg::Finished));
+    }
+
+    #[tokio::test]
+    async fn history_plus_stream_yields_history_then_a_later_live_message() {
+        let store = Arc::new(MsgStore::new());
+        store.push_stdout("hist-a");
+        store.push_stdout("hist-b");
+
+        let mut stream = store.history_plus_stream();
+        assert_stdout(&next_msg(&mut stream).await, "hist-a");
+        assert_stdout(&next_msg(&mut stream).await, "hist-b");
+
+        store.push_stdout("live");
+        store.push_finished();
+
+        assert_stdout(&next_msg(&mut stream).await, "live");
+        assert!(matches!(next_msg(&mut stream).await, LogMsg::Finished));
+    }
+
+    #[tokio::test]
+    async fn stdout_chunked_stream_drops_stderr_and_stops_at_finished() {
+        let store = Arc::new(MsgStore::new());
+        store.push_stdout("keep-a");
+        store.push(LogMsg::Stderr("drop".to_string()));
+        store.push_session_id("sess".to_string());
+        store.push_stdout("keep-b");
+        store.push_finished();
+        store.push_stdout("after");
+
+        let chunks = collect(store.stdout_chunked_stream()).await;
+
+        assert_eq!(chunks, vec!["keep-a".to_string(), "keep-b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn stdout_lines_stream_joins_a_line_split_across_chunks() {
+        let store = Arc::new(MsgStore::new());
+        store.push_stdout("hel");
+        store.push(LogMsg::Stderr("ignored\n".to_string()));
+        store.push_stdout("lo\nwor");
+        store.push_stdout("ld");
+        store.push_finished();
+
+        let lines = collect(store.stdout_lines_stream()).await;
+
+        assert_eq!(lines, vec!["hello".to_string(), "world".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn spawn_forwarder_turns_a_stream_error_into_stderr_and_keeps_going() {
+        let store = Arc::new(MsgStore::new());
+        let stream = futures::stream::iter(vec![
+            Ok::<_, &str>(LogMsg::Stdout("ok".to_string())),
+            Err("boom"),
+            Ok(LogMsg::Stdout("after".to_string())),
+        ]);
+
+        store
+            .clone()
+            .spawn_forwarder(stream)
+            .await
+            .expect("forwarder task");
+
+        let history = store.get_history();
+        assert_eq!(history.len(), 3);
+        assert_stdout(&history[0], "ok");
+        assert_stderr(&history[1], "stream error: boom");
+        assert_stdout(&history[2], "after");
     }
 
     #[tokio::test]
