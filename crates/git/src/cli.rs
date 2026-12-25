@@ -943,3 +943,174 @@ pub struct WorktreeStatus {
     pub untracked: usize,
     pub entries: Vec<StatusEntry>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(change: ChangeType, path: &str, old_path: Option<&str>) -> StatusDiffEntry {
+        StatusDiffEntry {
+            change,
+            path: path.to_string(),
+            old_path: old_path.map(str::to_string),
+        }
+    }
+
+    fn classify(msg: &str) -> GitCliError {
+        GitCli::new().classify_cli_error(msg.to_string())
+    }
+
+    fn assert_auth(err: GitCliError, original: &str) {
+        match err {
+            GitCliError::AuthFailed(msg) => assert_eq!(msg, original),
+            other => panic!("expected AuthFailed, got {other:?}"),
+        }
+    }
+
+    fn assert_push_rejected(err: GitCliError, original: &str) {
+        match err {
+            GitCliError::PushRejected(msg) => assert_eq!(msg, original),
+            other => panic!("expected PushRejected, got {other:?}"),
+        }
+    }
+
+    fn assert_command_failed(err: GitCliError, original: &str) {
+        match err {
+            GitCliError::CommandFailed(msg) => assert_eq!(msg, original),
+            other => panic!("expected CommandFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_name_status_maps_simple_change_letters() {
+        let parsed = GitCli::parse_name_status(
+            "A\tadded.rs\nM\tmod.rs\nD\tgone.rs\nT\ttype.rs\nU\tconflict.rs\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                entry(ChangeType::Added, "added.rs", None),
+                entry(ChangeType::Modified, "mod.rs", None),
+                entry(ChangeType::Deleted, "gone.rs", None),
+                entry(ChangeType::TypeChanged, "type.rs", None),
+                entry(ChangeType::Unmerged, "conflict.rs", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_name_status_keeps_rename_and_copy_old_path_then_new_path() {
+        let parsed = GitCli::parse_name_status(
+            "R100\told/name.rs\tnew/name.rs\nC75\tsrc/lib.rs\tsrc/lib_copy.rs\nR050\ta.rs\tb.rs\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                entry(ChangeType::Renamed, "new/name.rs", Some("old/name.rs")),
+                entry(ChangeType::Copied, "src/lib_copy.rs", Some("src/lib.rs")),
+                entry(ChangeType::Renamed, "b.rs", Some("a.rs")),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_name_status_drops_incomplete_rename_and_copy_lines() {
+        let parsed = GitCli::parse_name_status(
+            "R100\told.rs\nC80\tonly-old.rs\nM\tkept.rs\nR100\nC75\told.rs\t\n",
+        );
+        assert_eq!(parsed, vec![entry(ChangeType::Modified, "kept.rs", None)]);
+    }
+
+    #[test]
+    fn parse_name_status_skips_blank_lines_and_lines_without_a_tab() {
+        let parsed = GitCli::parse_name_status(
+            "\nA\tadded.rs\n\nM file.rs\nD\tgone.rs\nnot-a-status-line\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                entry(ChangeType::Added, "added.rs", None),
+                entry(ChangeType::Deleted, "gone.rs", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_name_status_keeps_unknown_letters_and_paths_with_spaces() {
+        let parsed = GitCli::parse_name_status("X\tmystery.rs\nM\tdir/my file.rs\n");
+        assert_eq!(
+            parsed,
+            vec![
+                entry(ChangeType::Unknown("X".to_string()), "mystery.rs", None),
+                entry(ChangeType::Modified, "dir/my file.rs", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_name_status_empty_input_yields_nothing() {
+        assert!(GitCli::parse_name_status("").is_empty());
+        assert!(GitCli::parse_name_status("\n\n").is_empty());
+    }
+
+    #[test]
+    fn parse_name_status_strips_crlf_from_the_path() {
+        let parsed = GitCli::parse_name_status("M\tmod.rs\r\nA\tadded.rs\r\n");
+        assert_eq!(
+            parsed,
+            vec![
+                entry(ChangeType::Modified, "mod.rs", None),
+                entry(ChangeType::Added, "added.rs", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn classify_cli_error_maps_auth_phrases_and_keeps_the_original_text() {
+        let authentication = "fatal: Authentication failed for 'https://example.com/repo.git/'";
+        assert_auth(classify(authentication), authentication);
+
+        let username =
+            "fatal: could not read Username for 'https://example.com': terminal prompts disabled";
+        assert_auth(classify(username), username);
+
+        let password = "remote: Invalid username or password.";
+        assert_auth(classify(password), password);
+
+        let mixed = "ERROR: AUTHENTICATION FAILED";
+        assert_auth(classify(mixed), mixed);
+    }
+
+    #[test]
+    fn classify_cli_error_maps_push_reject_phrases_and_keeps_the_original_text() {
+        let non_fast_forward = " ! [rejected]        main -> main (non-fast-forward)";
+        assert_push_rejected(classify(non_fast_forward), non_fast_forward);
+
+        let failed_refs = "error: failed to push some refs to 'origin'";
+        assert_push_rejected(classify(failed_refs), failed_refs);
+
+        let fetch_first = " ! [rejected]        main -> main (fetch first)";
+        assert_push_rejected(classify(fetch_first), fetch_first);
+
+        let tip = "Updates were rejected because the tip of your current branch is behind";
+        assert_push_rejected(classify(tip), tip);
+
+        let mixed = "FAILED TO PUSH SOME REFS";
+        assert_push_rejected(classify(mixed), mixed);
+    }
+
+    #[test]
+    fn classify_cli_error_leaves_other_failures_as_command_failed() {
+        let missing = "fatal: couldn't find remote ref refs/heads/missing";
+        assert_command_failed(classify(missing), missing);
+
+        let empty = "";
+        assert_command_failed(classify(empty), empty);
+    }
+
+    #[test]
+    fn classify_cli_error_prefers_auth_when_a_message_also_looks_like_a_rejected_push() {
+        let both = "Authentication failed. failed to push some refs";
+        assert_auth(classify(both), both);
+    }
+}
