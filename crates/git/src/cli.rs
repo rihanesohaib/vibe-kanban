@@ -27,6 +27,10 @@ use utils::{path::ALWAYS_SKIP_DIRS, shell::resolve_executable_path_blocking};
 
 use super::Commit;
 
+#[cfg(test)]
+#[path = "cli_repo_queries_tests.rs"]
+mod repo_queries_tests;
+
 #[derive(Debug, Error)]
 pub enum GitCliError {
     #[error("git executable not found or not runnable")]
